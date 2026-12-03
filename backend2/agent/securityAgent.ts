@@ -97,9 +97,26 @@ export class SecurityAgent {
       }
     }
 
+    // Build parameterized probe URLs from both visited URLs and discovered GET form surfaces
+    const probeUrlSet = new Set<string>(exploration.visitedUrls);
+    for (const surface of exploration.surfaces) {
+      if (surface.form && surface.form.method.toUpperCase() === 'GET' && surface.parameters.length > 0) {
+        try {
+          const u = new URL(surface.url);
+          for (const param of surface.parameters) {
+            if (!u.searchParams.has(param)) {
+              u.searchParams.set(param, 'test');
+            }
+          }
+          probeUrlSet.add(u.toString());
+        } catch {}
+      }
+    }
+    const probeUrls = Array.from(probeUrlSet).slice(0, 10);
+
     // 3. Test XSS (Reflected & DOM XSS)
-    this.log('detector_xss', `Testing XSS canary payloads and inspecting client-side DOM sinks...`);
-    for (const url of exploration.visitedUrls.slice(0, 6)) {
+    this.log('detector_xss', `Testing XSS canary payloads (Eq. 4) and inspecting client-side DOM sinks...`);
+    for (const url of probeUrls) {
       try {
         const xssReflected = await XSSDetector.testUrlParameters(page, url);
         for (const f of xssReflected) {
@@ -135,7 +152,7 @@ export class SecurityAgent {
 
     // 4. Test SQL Injection
     this.log('detector_sqli', `Evaluating SQL Injection error signatures across attack surfaces...`);
-    for (const url of exploration.visitedUrls.slice(0, 6)) {
+    for (const url of probeUrls) {
       try {
         const sqliIssues = await SQLiDetector.testUrlParameters(page, url);
         for (const f of sqliIssues) {

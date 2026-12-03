@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Page } from 'playwright';
 
 export interface XSSFinding {
@@ -13,18 +14,70 @@ export interface XSSFinding {
 
 export class XSSDetector {
   /**
-   * Safe canary payloads that test reflection and tag preservation without causing harm
+   * Generates a unique 128-bit canary nonce eta in {0,1}^128
    */
-  private static CANARY_PROBE = 'sec_probe_' + Math.random().toString(36).substring(2, 7);
-  private static TEST_PAYLOADS = [
-    `"><script>/*${XSSDetector.CANARY_PROBE}*/</script>`,
-    `<svg onload="console.log('${XSSDetector.CANARY_PROBE}')">`,
-    `"><img src=x onerror="secCheck('${XSSDetector.CANARY_PROBE}')">`,
-    `'"><b id="${XSSDetector.CANARY_PROBE}">xss_proof</b>`
-  ];
+  private static createCanaryNonce(): string {
+    return `canary_${crypto.randomBytes(16).toString('hex')}`;
+  }
+
+  private static buildPayloads(nonce: string): string[] {
+    return [
+      `"><script>/*${nonce}*/</script>`,
+      `<svg onload="console.log('${nonce}')">`,
+      `"><img src=x onerror="secCheck('${nonce}')">`,
+      `'"><b onmouseover="secCheck('${nonce}')">xss_proof</b>`
+    ];
+  }
 
   /**
-   * Tests URL query parameters for unescaped reflection
+   * Eq. (4): V_XSS = I[exists node in DOM : eta in node.innerHTML && node.isExecutable]
+   * Confirms XSS only when the injected canary nonce survives inside an executable DOM node.
+   */
+  private static async verifyExecutableDomCanary(
+    page: Page,
+    nonce: string
+  ): Promise<{ isExecutable: boolean; evidence?: string }> {
+    return await page.evaluate((eta) => {
+      // 1. Executable <script> elements containing the canary nonce
+      const scripts = Array.from(document.querySelectorAll('script'));
+      for (const s of scripts) {
+        const content = s.innerHTML || s.textContent || '';
+        if (content.includes(eta)) {
+          return {
+            isExecutable: true,
+            evidence: `Executable <script> node in DOM contains nonce "${eta}"`
+          };
+        }
+      }
+
+      // 2. Elements with inline executable on* event handlers or javascript: URIs containing the canary nonce
+      const all = Array.from(document.querySelectorAll('*'));
+      for (const el of all) {
+        for (let i = 0; i < el.attributes.length; i++) {
+          const attr = el.attributes[i];
+          const name = attr.name.toLowerCase();
+          const val = attr.value || '';
+          if (name.startsWith('on') && val.includes(eta)) {
+            return {
+              isExecutable: true,
+              evidence: `Executable event attribute ${attr.name} on <${el.tagName.toLowerCase()}> contains nonce "${eta}"`
+            };
+          }
+          if ((name === 'href' || name === 'src') && /^\s*javascript:/i.test(val) && val.includes(eta)) {
+            return {
+              isExecutable: true,
+              evidence: `Executable javascript: URI in ${attr.name} on <${el.tagName.toLowerCase()}> contains nonce "${eta}"`
+            };
+          }
+        }
+      }
+
+      return { isExecutable: false };
+    }, nonce);
+  }
+
+  /**
+   * Tests URL query parameters for unescaped executable reflection (Eq. 4)
    */
   public static async testUrlParameters(page: Page, targetUrl: string): Promise<XSSFinding[]> {
     const findings: XSSFinding[] = [];
@@ -33,25 +86,26 @@ export class XSSDetector {
       const params = Array.from(parsed.searchParams.keys());
 
       for (const param of params) {
-        const testPayload = XSSDetector.TEST_PAYLOADS[0];
+        const nonce = XSSDetector.createCanaryNonce();
+        const testPayload = XSSDetector.buildPayloads(nonce)[0];
         const testUrl = new URL(targetUrl);
         testUrl.searchParams.set(param, testPayload);
 
         const res = await page.goto(testUrl.toString(), { waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => null);
         if (!res) continue;
 
-        const bodyHtml = await page.content().catch(() => '');
-
-        // Check if raw payload or unescaped tag is present in the rendered DOM
-        if (bodyHtml.includes(testPayload) || bodyHtml.includes(XSSDetector.CANARY_PROBE)) {
+        const verification = await XSSDetector.verifyExecutableDomCanary(page, nonce).catch(
+          (): { isExecutable: boolean; evidence?: string } => ({ isExecutable: false })
+        );
+        if (verification.isExecutable) {
           findings.push({
             type: 'XSS',
             subType: 'Reflected XSS',
             url: testUrl.toString(),
             parameter: param,
             payload: testPayload,
-            evidence: `Parameter "${param}" reflected unescaped script tag: ...${testPayload}...`,
-            description: `Reflected Cross-Site Scripting (XSS) detected in parameter "${param}". Unsanitized input is returned directly in the response document.`,
+            evidence: verification.evidence || `Parameter "${param}" reflected executable script node with nonce ${nonce}`,
+            description: `Reflected Cross-Site Scripting (XSS) confirmed in parameter "${param}" via executable DOM node verification (Eq. 4).`,
             severity: 'High'
           });
         }

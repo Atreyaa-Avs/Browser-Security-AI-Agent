@@ -38,7 +38,7 @@ export class ExplorationAgent {
     }
   }
 
-  public async run(targetUrl: string): Promise<ExplorationResult> {
+  public async run(targetUrl: string, options?: { maxPages?: number; maxDepth?: number }): Promise<ExplorationResult> {
     // 1. Open the website
     this.log('init', `Step 1: Opening website ${targetUrl} via Stagehand`);
     await this.stagehand.init();
@@ -51,11 +51,12 @@ export class ExplorationAgent {
 
     this.log('observe', `Homepage analyzed: "${homeExtract.title}", found ${homeElements.length} interactive elements and ${homeExtract.forms.length} forms`);
 
-    // 3 & 4. Discover internal links & navigate pages
-    this.log('crawl', `Step 3 & 4: Starting autonomous crawl across internal routes...`);
+    // 3 & 4. Discover internal links & navigate pages using Information-Gain (Eq. 2) + DOM Hashing (Eq. 3)
+    this.log('crawl', `Step 3 & 4: Starting Information-Gain autonomous crawl across internal routes...`);
     const crawler = new Crawler(this.stagehand, this.scope, {
-      maxPages: 10,
-      maxDepth: 2,
+      maxPages: options?.maxPages ?? 10,
+      maxDepth: options?.maxDepth ?? 2,
+      groq: this.groq,
       onEvent: (evt) => {
         this.log('discovery', evt.message, evt.data);
       }

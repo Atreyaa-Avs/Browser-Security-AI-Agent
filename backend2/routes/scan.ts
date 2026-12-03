@@ -348,7 +348,10 @@ async function runFullAudit(session: ScanSession, maxPages?: number, maxDepth?: 
       appendLog(step, msg, data);
     });
 
-    const explorationResult = await explorationAgent.run(session.targetUrl);
+    const explorationResult = await explorationAgent.run(session.targetUrl, {
+      maxPages: typeof maxPages === 'number' ? maxPages : undefined,
+      maxDepth: typeof maxDepth === 'number' ? maxDepth : undefined
+    });
     session.exploration = explorationResult;
     session.progress = 60;
 
